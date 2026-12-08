@@ -1,104 +1,92 @@
-import { useState } from 'preact/hooks'
-import heroImg from './assets/hero.png'
-import preactLogo from './assets/preact.svg'
-import viteLogo from './assets/vite.svg'
-import './app.css'
+import { useState } from "preact/hooks";
+import "./app.css";
+
+// Request flow, client side: one key per purchase intent. Every retry of the same
+// purchase sends the same key, so the server can recognise it as a repeat.
+function getOrCreateIdempotencyKey(intentId: string): string {
+  const storageKey = `idempotency:${intentId}`;
+  const existing = sessionStorage.getItem(storageKey);
+  if (existing) return existing;
+
+  const newKey = crypto.randomUUID();
+  sessionStorage.setItem(storageKey, newKey);
+  return newKey;
+}
+
+function clearIdempotencyKey(intentId: string): void {
+  sessionStorage.removeItem(`idempotency:${intentId}`);
+}
+
+function CheckoutButton({
+  intentId,
+  amount,
+}: {
+  intentId: string;
+  amount: number;
+}) {
+  const [status, setStatus] = useState<string>("Idle");
+  const [loading, setLoading] = useState(false);
+
+  async function handlePay() {
+    setLoading(true);
+    setStatus("Processing...");
+
+    // Survives page refresh until cleared
+    const idempotencyKey = getOrCreateIdempotencyKey(intentId);
+
+    try {
+      // Send the key in a header, next to the payment payload.
+      const res = await fetch("http://localhost:3000/api/payments", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify({ intentId, amount }),
+      });
+
+      // Every response from the API is JSON. What happens to the key depends on the status.
+      const data = await res.json();
+
+      if (res.ok) {
+        // Done: clear key so a future new purchase gets a fresh UUID
+        clearIdempotencyKey(intentId);
+        setStatus(`Paid (${data.paymentId}) — replay: ${data.replayed}`);
+      } else if (res.status === 409) {
+        // Still in flight or payload mismatch: keep key
+        setStatus(data.message || "Request already in progress");
+      } else if (res.status >= 500 || res.status === 429) {
+        // Retryable failure: keep the SAME key so retry/refresh reuses it
+        setStatus(`Temporary error (${res.status}). Safe to retry.`);
+      } else {
+        // Client/validation error (e.g. 400): user must fix input
+        clearIdempotencyKey(intentId);
+        setStatus(`Failed: ${data.message}`);
+      }
+    } catch {
+      // Network drop / timeout: keep the SAME key
+      setStatus("Network error. Refresh or click Pay again to retry safely.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div>
+      <button onClick={handlePay} disabled={loading}>
+        {loading ? "Charging..." : `Pay $${amount}`}
+      </button>
+      <p>{status}</p>
+    </div>
+  );
+}
 
 export function App() {
-  const [count, setCount] = useState(0)
-
   return (
     <>
       <section id="center">
-        <div class="hero">
-          <img src={heroImg} class="base" width="170" height="179" alt="" />
-          <img src={preactLogo} class="framework" alt="Preact logo" />
-          <img src={viteLogo} class="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/app.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          class="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
+        <CheckoutButton intentId="order" amount={100} />
       </section>
-
-      <div class="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg class="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img class="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://preactjs.com/" target="_blank">
-                <img class="button-icon" src={preactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg class="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg class="button-icon" role="presentation" aria-hidden="true">
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg class="button-icon" role="presentation" aria-hidden="true">
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg class="button-icon" role="presentation" aria-hidden="true">
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg class="button-icon" role="presentation" aria-hidden="true">
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div class="ticks"></div>
-      <section id="spacer"></section>
     </>
-  )
+  );
 }
